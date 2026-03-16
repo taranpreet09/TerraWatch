@@ -1,0 +1,177 @@
+@import url('https://fonts.googleapis.com/css2?family=Space+Mono:wght@400;700&family=Syne:wght@400;500;600;700;800&family=DM+Sans:wght@300;400;500&display=swap');
+@import "tailwindcss";
+@import "leaflet/dist/leaflet.css";
+@import "leaflet-draw/dist/leaflet.draw.css";
+/* ── Base ── */
+:root {
+  --void: #0c1210;
+  --terminal: #141f1a;
+  --scan: #39ff14;
+  --earth-400: #4a9a38;
+  --earth-300: #72b864;
+  --sand-200: #e8d9b8;
+}
+
+* { box-sizing: border-box; }
+
+body {
+  background: var(--void);
+  color: var(--sand-200);
+  font-family: 'DM Sans', sans-serif;
+  overflow-x: hidden;
+}
+
+/* ── Leaflet overrides ── */
+.leaflet-container {
+  background: #0e1a12 !important;
+  font-family: 'Space Mono', monospace !important;
+}
+.leaflet-tile-pane { filter: saturate(0.7) brightness(0.85); }
+.leaflet-draw-toolbar a,
+.leaflet-bar a {
+  background-color: #141f1a !important;
+  color: #39ff14 !important;
+  border-color: #39ff14 !important;
+}
+.leaflet-draw-toolbar a:hover,
+.leaflet-bar a:hover {
+  background-color: #1a3a1a !important;
+}
+.leaflet-popup-content-wrapper {
+  background: #141f1a;
+  color: #e8d9b8;
+  border: 1px solid #39ff14;
+  border-radius: 2px;
+}
+.leaflet-popup-tip { background: #141f1a; }
+
+/* ── Custom scrollbar ── */
+::-webkit-scrollbar { width: 4px; height: 4px; }
+::-webkit-scrollbar-track { background: #0c1210; }
+::-webkit-scrollbar-thumb { background: #2e7d20; border-radius: 2px; }
+
+/* ── Scan line overlay ── */
+.scan-overlay {
+  pointer-events: none;
+  position: absolute;
+  inset: 0;
+  background: repeating-linear-gradient(
+    0deg,
+    transparent,
+    transparent 2px,
+    rgba(57, 255, 20, 0.02) 2px,
+    rgba(57, 255, 20, 0.02) 4px
+  );
+  z-index: 10;
+}
+
+/* ── CRT flicker ── */
+@keyframes crt-flicker {
+  0%, 100% { opacity: 1; }
+  92%  { opacity: 1; }
+  93%  { opacity: 0.8; }
+  94%  { opacity: 1; }
+  96%  { opacity: 0.9; }
+  97%  { opacity: 1; }
+}
+
+/* ── Terminal cursor ── */
+@keyframes blink {
+  0%, 100% { opacity: 1; }
+  50%  { opacity: 0; }
+}
+.cursor::after {
+  content: '█';
+  color: #39ff14;
+  animation: blink 1s step-end infinite;
+  margin-left: 2px;
+}
+
+/* ── Before/After slider ── */
+.slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 100%;
+  height: 4px;
+  background: transparent;
+  cursor: ew-resize;
+  position: relative;
+  z-index: 30;
+}
+.slider-thumb::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  width: 28px;
+  height: 28px;
+  background: var(--void);
+  border: 2px solid var(--scan);
+  border-radius: 50%;
+  cursor: ew-resize;
+  box-shadow: 0 0 12px var(--scan), 0 0 24px rgba(57, 255, 20, 0.3);
+}
+.slider-thumb::-moz-range-thumb {
+  width: 28px;
+  height: 28px;
+  background: var(--void);
+  border: 2px solid var(--scan);
+  border-radius: 50%;
+  cursor: ew-resize;
+  box-shadow: 0 0 12px var(--scan);
+}
+
+/* ── Neon button ── */
+.btn-neon {
+  position: relative;
+  background: transparent;
+  border: 1px solid var(--scan);
+  color: var(--scan);
+  font-family: 'Space Mono', monospace;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  transition: all 0.2s;
+  overflow: hidden;
+}
+.btn-neon::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: var(--scan);
+  transform: scaleX(0);
+  transform-origin: left;
+  transition: transform 0.3s ease;
+  z-index: -1;
+}
+.btn-neon:hover::before { transform: scaleX(1); }
+.btn-neon:hover {
+  color: var(--void);
+  box-shadow: 0 0 20px rgba(57, 255, 20, 0.4);
+}
+.btn-neon:disabled {
+  border-color: #2a4a2a;
+  color: #2a4a2a;
+  cursor: not-allowed;
+}
+.btn-neon:disabled::before { display: none; }
+
+/* ── Stat card ── */
+.stat-card {
+  background: rgba(57, 255, 20, 0.03);
+  border: 1px solid rgba(57, 255, 20, 0.15);
+  transition: border-color 0.3s, background 0.3s;
+}
+.stat-card:hover {
+  background: rgba(57, 255, 20, 0.06);
+  border-color: rgba(57, 255, 20, 0.35);
+}
+
+/* ── Progress bar ── */
+.progress-bar-inner {
+  background: linear-gradient(90deg, #2e7d20, #39ff14);
+  box-shadow: 0 0 8px rgba(57, 255, 20, 0.5);
+  transition: width 0.5s cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+/* ── Typing text effect ── */
+@keyframes typewriter {
+  from { width: 0; }
+  to   { width: 100%; }
+}

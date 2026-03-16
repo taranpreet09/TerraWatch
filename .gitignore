@@ -1,0 +1,30 @@
+# ── Jupyter ──
+.ipynb_checkpoints/
+
+# ── Python ──
+__pycache__/
+*.pyc
+*.pyo
+.env
+
+# ── Data (too large) ──
+data/levir_cd/
+data/arrays/
+backend/results/
+
+# ── Model weights (too large) ──
+models/*.pth
+
+# ── Node ──
+frontend/node_modules/
+backend/node_service/node_modules/
+frontend/.next/
+
+# ── Environment files (sensitive) ──
+backend/node_service/.env
+frontend/.env.local
+backend/gee-key.json
+
+# ── OS ──
+.DS_Store
+Thumbs.db
