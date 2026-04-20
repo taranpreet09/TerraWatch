@@ -6,32 +6,39 @@ const JobSchema = new mongoose.Schema({
   // Input parameters
   region: {
     type: { type: String, default: 'Polygon' },
-    coordinates: [[[ Number ]]]   // GeoJSON polygon
+    coordinates: [[[Number]]]
   },
-  yearA:  { type: Number, required: true },
-  yearB:  { type: Number, required: true },
+  yearA:        { type: Number, required: true },
+  yearB:        { type: Number, required: true },
+  analysisType: {
+    type:    String,
+    enum:    ['vegetation', 'deforestation', 'water', 'urban', 'landuse'],
+    default: 'vegetation',
+  },
 
   // Job lifecycle
   status: {
-    type: String,
-    enum: ['queued', 'fetching', 'detecting', 'predicting', 'complete', 'failed'],
-    default: 'queued'
+    type:    String,
+    enum:    ['queued', 'fetching', 'detecting', 'predicting', 'complete', 'failed'],
+    default: 'queued',
   },
-  progress:  { type: Number, default: 0 },   // 0-100
-  message:   { type: String, default: '' },
-  error:     { type: String, default: null },
+  progress: { type: Number, default: 0 },
+  message:  { type: String, default: '' },
+  error:    { type: String, default: null },
 
   // Results
   results: {
     changedPct:       Number,
     trend:            String,
-    meanNdvi:         Number,
+    meanNdvi:         Number,   // kept as "meanNdvi" for backwards compat — actually stores the primary index value
+    primaryIndex:     Number,   // same value, explicit name
+    indexLabel:       String,   // e.g. "NDWI", "NDBI", "NDVI"
+    analysisType:     String,   // echoed into results for frontend convenience
     predictedYear:    Number,
-    // Store array paths on disk (arrays too big for MongoDB)
     changeMaskPath:   String,
     changeProbPath:   String,
     predictedPath:    String,
-    changeHeatmapUrl: String,   // URL to heatmap PNG served via /results
+    changeHeatmapUrl: String,
   },
 
   createdAt:   { type: Date, default: Date.now },

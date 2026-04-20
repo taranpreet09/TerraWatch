@@ -5,6 +5,10 @@ behind HTTP endpoints.
 
 Run with:
     uvicorn main:app --host 0.0.0.0 --port 8001 --reload
+
+Band layout expected in incoming arrays (axis=-1, 8 channels):
+    0: B2    1: B3    2: B4    3: B8
+    4: NDVI  5: NDWI  6: NDBI  7: B11
 """
 
 import io
@@ -12,6 +16,7 @@ import base64
 import numpy as np
 import torch
 import torch.nn as nn
+from contextlib import asynccontextmanager
 from pathlib import Path
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
@@ -20,17 +25,107 @@ from typing import List, Optional
 import segmentation_models_pytorch as smp
 from PIL import Image as PILImage
 
-# ── Config ──────────────────────────────────────────────────────────────
-MODELS_DIR  = Path('D:/Projects/TerraWatch/models')
-DEVICE      = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
-BAND_NAMES  = ['B2', 'B3', 'B4', 'B8', 'NDVI', 'NDWI']
-PATCH_SIZE  = 64
-STRIDE      = 32
+# ── Config ───────────────────────────────────────────────────────────────
+MODELS_DIR = Path('D:/Projects/TerraWatch/models')
+DEVICE     = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
+PATCH_SIZE = 64
+STRIDE     = 32
 
-print(f'🤖 AI Service starting on device: {DEVICE}')
+# Band index map — must match gee_fetch.py BAND_NAMES order
+BAND_IDX = {
+    'B2':   0,
+    'B3':   1,
+    'B4':   2,
+    'B8':   3,
+    'NDVI': 4,
+    'NDWI': 5,
+    'NDBI': 6,
+    'B11':  7,
+}
+N_BANDS = 8
 
-# ── App ──────────────────────────────────────────────────────────────────
-app = FastAPI(title='TerraWatch AI Service', version='1.0.0')
+# ── Per-category config ───────────────────────────────────────────────────
+# primary_index: which band (index) to extract for prediction and mean reporting
+# detect_bands:  which 3 channels to feed the U-Net (RGB-like triplet)
+# heatmap_color: (R, G, B) base color for the change heatmap
+# threshold_default: Otsu fallback threshold
+
+CATEGORY_CONFIG = {
+    'vegetation': {
+        'primary_index':   BAND_IDX['NDVI'],
+        'detect_bands':    [BAND_IDX['B4'], BAND_IDX['B3'], BAND_IDX['B2']],   # true color
+        'heatmap_color':   (57, 180, 74),     # green
+        'threshold':       0.30,
+        'label':           'NDVI',
+    },
+    'deforestation': {
+        'primary_index':   BAND_IDX['NDVI'],
+        'detect_bands':    [BAND_IDX['B8'], BAND_IDX['B4'], BAND_IDX['B3']],   # NIR false color
+        'heatmap_color':   (200, 100, 30),    # amber/brown
+        'threshold':       0.28,
+        'label':           'NDVI (canopy)',
+    },
+    'water': {
+        'primary_index':   BAND_IDX['NDWI'],
+        'detect_bands':    [BAND_IDX['B3'], BAND_IDX['B8'], BAND_IDX['B4']],   # water-sensitive
+        'heatmap_color':   (30, 120, 220),    # blue
+        'threshold':       0.25,
+        'label':           'NDWI',
+    },
+    'urban': {
+        'primary_index':   BAND_IDX['NDBI'],
+        'detect_bands':    [BAND_IDX['B11'], BAND_IDX['B8'], BAND_IDX['B4']], # SWIR false color
+        'heatmap_color':   (160, 60, 220),    # purple
+        'threshold':       0.28,
+        'label':           'NDBI',
+    },
+    'landuse': {
+        'primary_index':   BAND_IDX['NDVI'],
+        'detect_bands':    [BAND_IDX['B8'], BAND_IDX['B3'], BAND_IDX['B2']],   # NIR color
+        'heatmap_color':   (80, 160, 80),     # muted green
+        'threshold':       0.30,
+        'label':           'NDVI',
+    },
+}
+
+print(f'🤖 TerraWatch AI Service — device: {DEVICE}')
+
+
+# ── App ───────────────────────────────────────────────────────────────────
+unet_model     = None
+convlstm_model = None
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    """Load models at startup (replaces deprecated @app.on_event)."""
+    global unet_model, convlstm_model
+
+    unet_path = MODELS_DIR / 'unet_change_detection.pth'
+    if unet_path.exists():
+        unet_model = SiameseUNet().to(DEVICE)
+        unet_model.load_state_dict(
+            torch.load(unet_path, map_location=DEVICE, weights_only=True)
+        )
+        unet_model.eval()
+        print(f'✅ U-Net loaded from {unet_path}')
+    else:
+        print(f'⚠️  U-Net weights not found at {unet_path}')
+
+    convlstm_path = MODELS_DIR / 'convlstm_predictor.pth'
+    if convlstm_path.exists():
+        convlstm_model = ConvLSTMPredictor().to(DEVICE)
+        convlstm_model.load_state_dict(
+            torch.load(convlstm_path, map_location=DEVICE, weights_only=True)
+        )
+        convlstm_model.eval()
+        print(f'✅ ConvLSTM loaded from {convlstm_path}')
+    else:
+        print(f'⚠️  ConvLSTM weights not found at {convlstm_path}')
+
+    yield  # app runs here
+
+
+app = FastAPI(title='TerraWatch AI Service', version='2.0.0', lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,
@@ -40,7 +135,7 @@ app.add_middleware(
 )
 
 
-# ── Model Definitions ────────────────────────────────────────────────────
+# ── Model definitions ─────────────────────────────────────────────────────
 
 class SiameseUNet(nn.Module):
     """Phase 2: Change detection between two satellite images."""
@@ -75,28 +170,26 @@ class ConvLSTMCell(nn.Module):
         )
 
     def forward(self, x, h, c):
-        gates       = self.conv(torch.cat([x, h], dim=1))
-        i, f, o, g  = gates.chunk(4, dim=1)
+        gates      = self.conv(torch.cat([x, h], dim=1))
+        i, f, o, g = gates.chunk(4, dim=1)
         c = torch.sigmoid(f) * c + torch.sigmoid(i) * torch.tanh(g)
         h = torch.sigmoid(o) * torch.tanh(c)
         return h, c
 
     def init_hidden(self, batch, H, W):
-        return (
-            torch.zeros(batch, self.hidden_channels, H, W, device=DEVICE),
-            torch.zeros(batch, self.hidden_channels, H, W, device=DEVICE),
-        )
+        z = lambda: torch.zeros(batch, self.hidden_channels, H, W, device=DEVICE)
+        return z(), z()
 
 
 class ConvLSTMPredictor(nn.Module):
-    """Phase 3: Predict future satellite frame from sequence."""
+    """Phase 3: Predict future satellite frame from a temporal sequence."""
     def __init__(self, in_channels=1, hidden=32, layers=2):
         super().__init__()
-        self.layers = nn.ModuleList()
-        for i in range(layers):
-            self.layers.append(
-                ConvLSTMCell(in_channels if i == 0 else hidden, hidden)
-            )
+        # NOTE: "layers" name must match saved checkpoint keys — do not rename
+        self.layers = nn.ModuleList([
+            ConvLSTMCell(in_channels if i == 0 else hidden, hidden)
+            for i in range(layers)
+        ])
         self.head = nn.Sequential(
             nn.Conv2d(hidden, 16, 3, padding=1),
             nn.ReLU(),
@@ -106,7 +199,7 @@ class ConvLSTMPredictor(nn.Module):
 
     def forward(self, x):
         B, T, C, H, W = x.shape
-        states = [l.init_hidden(B, H, W) for l in self.layers]
+        states = [layer.init_hidden(B, H, W) for layer in self.layers]
         for t in range(T):
             inp = x[:, t]
             for i, layer in enumerate(self.layers):
@@ -117,137 +210,183 @@ class ConvLSTMPredictor(nn.Module):
         return self.head(states[-1][0])
 
 
-# ── Load Models at Startup ───────────────────────────────────────────────
+# ── Helpers ───────────────────────────────────────────────────────────────
 
-unet_model     = None
-convlstm_model = None
-
-
-@app.on_event('startup')
-def load_models():
-    global unet_model, convlstm_model
-
-    unet_path = MODELS_DIR / 'unet_change_detection.pth'
-    if unet_path.exists():
-        unet_model = SiameseUNet().to(DEVICE)
-        unet_model.load_state_dict(
-            torch.load(unet_path, map_location=DEVICE, weights_only=True)
-        )
-        unet_model.eval()
-        print(f'✅ U-Net loaded from {unet_path}')
-    else:
-        print(f'⚠️  U-Net weights not found at {unet_path}')
-
-    convlstm_path = MODELS_DIR / 'convlstm_predictor.pth'
-    if convlstm_path.exists():
-        convlstm_model = ConvLSTMPredictor().to(DEVICE)
-        convlstm_model.load_state_dict(
-            torch.load(convlstm_path, map_location=DEVICE, weights_only=True)
-        )
-        convlstm_model.eval()
-        print(f'✅ ConvLSTM loaded from {convlstm_path}')
-    else:
-        print(f'⚠️  ConvLSTM weights not found at {convlstm_path}')
-
-
-# ── Helper Functions ─────────────────────────────────────────────────────
-
-def decode_array(b64_string: str) -> np.ndarray:
-    raw = base64.b64decode(b64_string)
-    return np.load(io.BytesIO(raw))
+def decode_array(b64: str) -> np.ndarray:
+    return np.load(io.BytesIO(base64.b64decode(b64)))
 
 
 def encode_array(arr: np.ndarray) -> str:
     buf = io.BytesIO()
     np.save(buf, arr)
-    return base64.b64encode(buf.getvalue()).decode('utf-8')
+    return base64.b64encode(buf.getvalue()).decode()
 
 
-def ensure_float32_array(arr: np.ndarray) -> np.ndarray:
+def ensure_array(arr: np.ndarray) -> np.ndarray:
     """
-    Convert any GEE array to clean (H, W, 6) float32.
-    Fixes the bug where structured array unpacking was lost in a loop.
+    Normalize incoming array to (H, W, N_BANDS) float32.
+    Handles structured arrays from old GEE fetch and plain ndarrays.
     """
+    LEGACY_BANDS = ['B2', 'B3', 'B4', 'B8', 'NDVI', 'NDWI']
+
     if arr.dtype.names:
-        # Structured numpy array — unpack named bands into channels
-        return np.stack([arr[b].astype(np.float32) for b in BAND_NAMES], axis=-1)
+        # Structured array — unpack named fields
+        channels = []
+        for name in LEGACY_BANDS:
+            channels.append(arr[name].astype(np.float32))
+        # Pad to N_BANDS with zeros if old 6-band format
+        while len(channels) < N_BANDS:
+            channels.append(np.zeros(channels[0].shape, dtype=np.float32))
+        return np.stack(channels, axis=-1)
+
+    arr = arr.astype(np.float32)
+
     if arr.ndim == 2:
-        # Single band — duplicate to 6 channels as fallback
-        return np.stack([arr.astype(np.float32)] * 6, axis=-1)
-    return arr.astype(np.float32)
+        # Single band — replicate across all slots
+        return np.stack([arr] * N_BANDS, axis=-1)
+
+    if arr.ndim == 3:
+        C = arr.shape[2]
+        if C == N_BANDS:
+            return arr
+        if C < N_BANDS:
+            # Pad missing bands with zeros (e.g. old 6-band arrays)
+            pad = np.zeros((*arr.shape[:2], N_BANDS - C), dtype=np.float32)
+            return np.concatenate([arr, pad], axis=-1)
+        # More channels than expected — truncate
+        return arr[:, :, :N_BANDS]
+
+    raise ValueError(f'Unexpected array shape: {arr.shape}')
 
 
-def preprocess_rgb(arr: np.ndarray) -> torch.Tensor:
-    """(H,W,6) array → (1,3,H,W) tensor using B4/B3/B2 as RGB."""
-    arr = ensure_float32_array(arr)
-    rgb = arr[:, :, [2, 1, 0]].copy()   # B4→R, B3→G, B2→B
+def extract_index(arr: np.ndarray, band_idx: int) -> np.ndarray:
+    """Extract a single band from (H, W, N_BANDS) array and return (H, W)."""
+    arr = ensure_array(arr)
+    return arr[:, :, band_idx]
+
+
+def preprocess_for_unet(arr: np.ndarray, band_indices: List[int]) -> torch.Tensor:
+    """
+    Pick 3 bands from (H, W, N_BANDS), percentile-stretch, return (1, 3, H, W) tensor.
+    """
+    arr = ensure_array(arr)
+    rgb = np.stack([arr[:, :, i] for i in band_indices], axis=-1).copy()  # (H, W, 3)
+
     for i in range(3):
-        valid = rgb[:, :, i][np.isfinite(rgb[:, :, i])]
+        ch    = rgb[:, :, i]
+        valid = ch[np.isfinite(ch)]
         if len(valid) == 0:
             continue
         p2, p98 = np.percentile(valid, (2, 98))
-        rgb[:, :, i] = np.clip((rgb[:, :, i] - p2) / (p98 - p2 + 1e-8), 0, 1)
+        rgb[:, :, i] = np.clip((ch - p2) / (p98 - p2 + 1e-8), 0, 1)
+
     rgb = np.nan_to_num(rgb, nan=0.0)
-    return torch.from_numpy(rgb).permute(2, 0, 1).unsqueeze(0).float()
+    return torch.from_numpy(rgb).permute(2, 0, 1).unsqueeze(0).float().to(DEVICE)
 
 
-def predict_full_frame_batched(model, input_frames: List[np.ndarray],
-                                batch_size: int = 64) -> np.ndarray:
-    """Patch-based full frame prediction with batched inference."""
-    H, W = input_frames[0].shape
-    patches_list, coords = [], []
+def predict_full_frame_batched(
+    model, frames: List[np.ndarray], batch_size: int = 64
+) -> np.ndarray:
+    """Patch-based sliding-window prediction with overlap averaging."""
+    H, W = frames[0].shape
+    patches, coords = [], []
 
     for y in range(0, H - PATCH_SIZE + 1, STRIDE):
         for x in range(0, W - PATCH_SIZE + 1, STRIDE):
-            patches = [f[y:y+PATCH_SIZE, x:x+PATCH_SIZE] for f in input_frames]
-            patches_list.append(np.stack(patches).astype(np.float32))
+            patches.append(np.stack([f[y:y+PATCH_SIZE, x:x+PATCH_SIZE] for f in frames]).astype(np.float32))
             coords.append((y, x))
 
-    pred_full = np.zeros((H, W), dtype=np.float32)
-    count     = np.zeros((H, W), dtype=np.float32)
+    pred_map = np.zeros((H, W), dtype=np.float32)
+    count    = np.zeros((H, W), dtype=np.float32)
 
     with torch.no_grad():
-        for i in range(0, len(patches_list), batch_size):
-            batch = patches_list[i:i+batch_size]
-            inp   = torch.from_numpy(np.stack(batch)).unsqueeze(2).to(DEVICE)
-            preds = model(inp).squeeze(1).cpu().numpy()
+        for i in range(0, len(patches), batch_size):
+            batch = torch.from_numpy(np.stack(patches[i:i+batch_size])).unsqueeze(2).to(DEVICE)
+            preds = model(batch).squeeze(1).cpu().numpy()
             for j, (y, x) in enumerate(coords[i:i+batch_size]):
-                pred_full[y:y+PATCH_SIZE, x:x+PATCH_SIZE] += preds[j]
-                count[y:y+PATCH_SIZE, x:x+PATCH_SIZE]     += 1
+                pred_map[y:y+PATCH_SIZE, x:x+PATCH_SIZE] += preds[j]
+                count   [y:y+PATCH_SIZE, x:x+PATCH_SIZE] += 1
 
     torch.cuda.empty_cache()
-    return pred_full / np.maximum(count, 1)
+    return pred_map / np.maximum(count, 1)
+
+
+def adaptive_threshold(prob: np.ndarray, default: float = 0.3) -> float:
+    """Otsu's method on a [0,1] probability map; fallback to default."""
+    try:
+        hist, _ = np.histogram(prob.ravel(), bins=256, range=(0, 1))
+        total      = prob.size
+        sum_total  = np.dot(np.arange(256), hist)
+        w0, s0, best_var, best_t = 0, 0, 0, default
+        for t in range(256):
+            w0 += hist[t]
+            if w0 == 0: continue
+            w1 = total - w0
+            if w1 == 0: break
+            s0  += t * hist[t]
+            m0   = s0 / w0
+            m1   = (sum_total - s0) / w1
+            var  = w0 * w1 * (m0 - m1) ** 2
+            if var > best_var:
+                best_var = var
+                best_t   = t / 255.0
+        return best_t if 0.05 <= best_t <= 0.90 else default
+    except Exception:
+        return default
+
+
+def make_heatmap_png(prob: np.ndarray, color_rgb: tuple) -> str:
+    """
+    Render a probability map as a colored semi-transparent PNG.
+    color_rgb: (R, G, B) base color for high-probability pixels.
+    """
+    h, w = prob.shape
+    r, g, b = color_rgb
+    rgba = np.zeros((h, w, 4), dtype=np.uint8)
+    rgba[:, :, 0] = np.clip(prob * r * 2,    0, 255).astype(np.uint8)
+    rgba[:, :, 1] = np.clip(prob * g * 2,    0, 255).astype(np.uint8)
+    rgba[:, :, 2] = np.clip(prob * b * 2,    0, 255).astype(np.uint8)
+    rgba[:, :, 3] = np.clip(prob * 220,      0, 220).astype(np.uint8)
+
+    buf = io.BytesIO()
+    PILImage.fromarray(rgba, 'RGBA').save(buf, format='PNG')
+    return base64.b64encode(buf.getvalue()).decode()
 
 
 # ── Schemas ───────────────────────────────────────────────────────────────
 
 class DetectRequest(BaseModel):
-    array_a: str
-    array_b: str
-    year_a:  int
-    year_b:  int
-
-class PredictRequest(BaseModel):
-    frames: List[str]
-    years:  List[int]
+    array_a:       str
+    array_b:       str
+    year_a:        int
+    year_b:        int
+    analysis_type: str = 'vegetation'
 
 class DetectResponse(BaseModel):
-    change_mask:  str
-    change_prob:  str
-    changed_pct:  float
-    mean_prob:    float
-    change_heatmap: str   # base64-encoded PNG heatmap
-    year_a:       int
-    year_b:       int
+    change_mask:    str
+    change_prob:    str
+    changed_pct:    float
+    mean_prob:      float
+    change_heatmap: str
+    primary_index:  float   # mean value of the relevant index (NDVI / NDWI / NDBI)
+    index_label:    str     # human label e.g. "NDWI"
+    year_a:         int
+    year_b:         int
+
+class PredictRequest(BaseModel):
+    frames:        List[str]
+    years:         List[int]
+    analysis_type: str = 'vegetation'
 
 class PredictResponse(BaseModel):
     predicted_frame: str
-    mean_ndvi:       float
+    mean_index:      float   # mean of primary index in predicted frame
     trend:           str
     predicted_year:  int
+    index_label:     str
 
 
-# ── Endpoints ────────────────────────────────────────────────────────────
+# ── Endpoints ─────────────────────────────────────────────────────────────
 
 @app.get('/health')
 def health():
@@ -259,64 +398,20 @@ def health():
     }
 
 
-def adaptive_threshold(prob: np.ndarray, default: float = 0.3) -> float:
-    """Use Otsu's method to find an optimal threshold; fall back to default."""
-    try:
-        hist, bin_edges = np.histogram(prob.ravel(), bins=256, range=(0, 1))
-        total = prob.size
-        sum_total = np.sum(np.arange(256) * hist)
-        w0, sum0, max_var, best_t = 0, 0, 0, default
-        for t in range(256):
-            w0 += hist[t]
-            if w0 == 0:
-                continue
-            w1 = total - w0
-            if w1 == 0:
-                break
-            sum0 += t * hist[t]
-            m0 = sum0 / w0
-            m1 = (sum_total - sum0) / w1
-            var = w0 * w1 * (m0 - m1) ** 2
-            if var > max_var:
-                max_var = var
-                best_t = t / 255.0
-        # Only use Otsu if it's reasonable; otherwise fall back
-        if best_t < 0.05 or best_t > 0.9:
-            return default
-        return best_t
-    except Exception:
-        return default
-
-
-def prob_to_heatmap_png(prob: np.ndarray) -> str:
-    """Convert probability map to a red-yellow-transparent heatmap, return base64 PNG."""
-    h, w = prob.shape
-    rgba = np.zeros((h, w, 4), dtype=np.uint8)
-    # Red channel: high everywhere where there's change
-    rgba[:, :, 0] = np.clip(prob * 255 * 2, 0, 255).astype(np.uint8)
-    # Green channel: moderate for mid-probability (yellow tint)
-    rgba[:, :, 1] = np.clip((prob * 255 * 0.6), 0, 160).astype(np.uint8)
-    # Alpha: proportional to probability
-    rgba[:, :, 3] = np.clip(prob * 220, 0, 220).astype(np.uint8)
-    img = PILImage.fromarray(rgba, 'RGBA')
-    buf = io.BytesIO()
-    img.save(buf, format='PNG')
-    return base64.b64encode(buf.getvalue()).decode('utf-8')
-
-
 @app.post('/detect', response_model=DetectResponse)
 def detect_change(req: DetectRequest):
     if unet_model is None:
         raise HTTPException(503, 'U-Net model not loaded')
 
-    arr_a = decode_array(req.array_a)
-    arr_b = decode_array(req.array_b)
+    cfg = CATEGORY_CONFIG.get(req.analysis_type, CATEGORY_CONFIG['vegetation'])
+    print(f'  /detect  analysis_type={req.analysis_type}  bands={cfg["detect_bands"]}')
 
-    arr_a = ensure_float32_array(arr_a)
-    arr_b = ensure_float32_array(arr_b)
+    arr_a = ensure_array(decode_array(req.array_a))
+    arr_b = ensure_array(decode_array(req.array_b))
 
-    tensor_a = preprocess_rgb(arr_a).to(DEVICE)
-    tensor_b = preprocess_rgb(arr_b).to(DEVICE)
+    # Feed category-appropriate band triplet to U-Net
+    tensor_a = preprocess_for_unet(arr_a, cfg['detect_bands'])
+    tensor_b = preprocess_for_unet(arr_b, cfg['detect_bands'])
 
     with torch.no_grad():
         logits = unet_model(tensor_a, tensor_b)
@@ -324,23 +419,25 @@ def detect_change(req: DetectRequest):
 
     torch.cuda.empty_cache()
 
-    # Adaptive threshold (Otsu) with 0.3 fallback, lower floor than old 0.5
-    threshold = adaptive_threshold(prob, default=0.3)
-    change    = (prob > threshold).astype(np.uint8)
-    changed_pct = float(change.mean() * 100)
+    threshold   = adaptive_threshold(prob, default=cfg['threshold'])
+    change_mask = (prob > threshold).astype(np.uint8)
+    changed_pct = float(change_mask.mean() * 100)
     mean_prob   = float(prob.mean())
 
-    print(f'  Detection: threshold={threshold:.3f}, changed={changed_pct:.1f}%, mean_prob={mean_prob:.4f}')
+    # Compute mean of the primary index over the changed region for reporting
+    idx_map_b      = extract_index(arr_b, cfg['primary_index'])
+    primary_index  = float(idx_map_b[change_mask == 1].mean()) if change_mask.any() else float(idx_map_b.mean())
 
-    # Generate heatmap PNG
-    heatmap_b64 = prob_to_heatmap_png(prob)
+    print(f'  threshold={threshold:.3f}  changed={changed_pct:.1f}%  {cfg["label"]}={primary_index:.4f}')
 
     return DetectResponse(
-        change_mask    = encode_array(change),
+        change_mask    = encode_array(change_mask),
         change_prob    = encode_array(prob),
         changed_pct    = changed_pct,
         mean_prob      = mean_prob,
-        change_heatmap = heatmap_b64,
+        change_heatmap = make_heatmap_png(prob, cfg['heatmap_color']),
+        primary_index  = primary_index,
+        index_label    = cfg['label'],
         year_a         = req.year_a,
         year_b         = req.year_b,
     )
@@ -350,40 +447,38 @@ def detect_change(req: DetectRequest):
 def predict_future(req: PredictRequest):
     if convlstm_model is None:
         raise HTTPException(503, 'ConvLSTM model not loaded')
-
     if len(req.frames) < 3:
         raise HTTPException(400, 'Need at least 3 frames to predict')
 
-    # Decode frames and extract NDVI (band index 4)
+    cfg = CATEGORY_CONFIG.get(req.analysis_type, CATEGORY_CONFIG['vegetation'])
+    band_idx = cfg['primary_index']
+    print(f'  /predict analysis_type={req.analysis_type}  band_idx={band_idx} ({cfg["label"]})')
+
+    # Extract the primary index channel from each frame
     frames = []
-    for f in req.frames[-3:]:
-        arr  = decode_array(f)
-        arr  = ensure_float32_array(arr)
+    for raw in req.frames[-3:]:
+        arr   = ensure_array(decode_array(raw))
+        index = extract_index(arr, band_idx)               # (H, W)
+        index = (np.clip(index, -1, 1) + 1) / 2           # normalize to [0, 1]
+        frames.append(index.astype(np.float32))
 
-        if arr.ndim == 3 and arr.shape[2] >= 5:
-            ndvi = arr[:, :, 4]
-        elif arr.ndim == 2:
-            ndvi = arr
-        else:
-            ndvi = arr[:, :, 0]
+    predicted = predict_full_frame_batched(convlstm_model, frames)
 
-        # Normalize [-1,1] → [0,1]
-        ndvi = (np.clip(ndvi, -1, 1) + 1) / 2
-        frames.append(ndvi.astype(np.float32))
-
-    predicted  = predict_full_frame_batched(convlstm_model, frames)
-
-    ndvi_pred  = predicted * 2 - 1
-    ndvi_last  = frames[-1] * 2 - 1
-    mean_ndvi  = float(ndvi_pred.mean())
-    delta      = mean_ndvi - float(ndvi_last.mean())
+    # Convert back to [-1, 1] domain for meaningful mean reporting
+    pred_native = predicted * 2 - 1
+    last_native = frames[-1]  * 2 - 1
+    mean_index  = float(pred_native.mean())
+    delta       = mean_index - float(last_native.mean())
 
     trend = 'increasing' if delta > 0.02 else 'decreasing' if delta < -0.02 else 'stable'
     predicted_year = (max(req.years) + 2) if req.years else 0
 
+    print(f'  mean_{cfg["label"]}={mean_index:.4f}  delta={delta:.4f}  trend={trend}')
+
     return PredictResponse(
         predicted_frame = encode_array(predicted),
-        mean_ndvi       = mean_ndvi,
+        mean_index      = mean_index,
         trend           = trend,
         predicted_year  = predicted_year,
+        index_label     = cfg['label'],
     )

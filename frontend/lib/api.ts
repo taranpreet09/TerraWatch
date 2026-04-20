@@ -1,14 +1,15 @@
 const API = process.env.NEXT_PUBLIC_API_URL || "http://localhost:3001";
 
 export async function submitJob(body: {
-  region: any;
-  yearA: number;
-  yearB: number;
-}): Promise<{ jobId: string; status: string }> {
+  region:       any;
+  yearA:        number;
+  yearB:        number;
+  analysisType: string;
+}): Promise<{ jobId: string; status: string; analysisType: string }> {
   const res = await fetch(`${API}/api/jobs`, {
-    method: "POST",
+    method:  "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
+    body:    JSON.stringify(body),
   });
   if (!res.ok) {
     const err = await res.json();

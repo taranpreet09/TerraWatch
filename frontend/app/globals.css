@@ -1,56 +1,228 @@
-@import url('https://fonts.googleapis.com/css2?family=Space+Mono:wght@400;700&family=Syne:wght@400;500;600;700;800&family=DM+Sans:wght@300;400;500&display=swap');
+@import url('https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=Cabinet+Grotesk:wght@400;500;600;700;800&family=Lora:ital,wght@0,400;0,500;1,400&display=swap');
 @import "tailwindcss";
 @import "leaflet/dist/leaflet.css";
 @import "leaflet-draw/dist/leaflet.draw.css";
-/* ── Base ── */
+
+/* ── Design tokens ──────────────────────────────────────────────────────── */
 :root {
-  --void: #0c1210;
-  --terminal: #141f1a;
-  --scan: #39ff14;
-  --earth-400: #4a9a38;
-  --earth-300: #72b864;
-  --sand-200: #e8d9b8;
+  /* Backgrounds */
+  --bg-base:      #f4f6f3;   /* warm off-white with a hint of green */
+  --bg-surface:   #ffffff;
+  --bg-panel:     #f8faf7;
+  --bg-header:    #1c2b1e;   /* deep forest for header only */
+
+  /* Borders */
+  --border:       #dde5db;
+  --border-strong:#b8c9b4;
+
+  /* Text */
+  --text-primary:   #1a2e1c;
+  --text-secondary: #4a6250;
+  --text-muted:     #7a9480;
+  --text-inverse:   #e8f0e6;
+
+  /* Accent — forest green, used sparingly */
+  --accent:         #2d7a3a;
+  --accent-light:   #e8f5e9;
+  --accent-glow:    #4caf50;
+
+  /* Status */
+  --status-ok:      #2d7a3a;
+  --status-warn:    #b06000;
+  --status-error:   #c0392b;
+  --status-info:    #1565c0;
+
+  /* Fonts */
+  --font-mono:    'IBM Plex Mono', monospace;
+  --font-display: 'Cabinet Grotesk', sans-serif;
+  --font-body:    'Lora', Georgia, serif;
+
+  /* Radius */
+  --radius-sm: 4px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
 }
 
-* { box-sizing: border-box; }
+/* ── Reset ──────────────────────────────────────────────────────────────── */
+*, *::before, *::after { box-sizing: border-box; }
+
+html { height: 100%; }
 
 body {
-  background: var(--void);
-  color: var(--sand-200);
-  font-family: 'DM Sans', sans-serif;
+  background: var(--bg-base);
+  color: var(--text-primary);
+  font-family: var(--font-body);
+  font-size: 15px;
+  line-height: 1.6;
   overflow-x: hidden;
+  -webkit-font-smoothing: antialiased;
 }
 
-/* ── Leaflet overrides ── */
+/* ── Scrollbar ──────────────────────────────────────────────────────────── */
+::-webkit-scrollbar { width: 5px; height: 5px; }
+::-webkit-scrollbar-track { background: var(--bg-panel); }
+::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: 10px; }
+::-webkit-scrollbar-thumb:hover { background: var(--text-muted); }
+
+/* ── Typography helpers ─────────────────────────────────────────────────── */
+.font-mono    { font-family: var(--font-mono); }
+.font-display { font-family: var(--font-display); }
+
+/* ── Leaflet overrides ──────────────────────────────────────────────────── */
 .leaflet-container {
-  background: #0e1a12 !important;
-  font-family: 'Space Mono', monospace !important;
+  background: #e8ede6 !important;
+  font-family: var(--font-mono) !important;
 }
-.leaflet-tile-pane { filter: saturate(0.7) brightness(0.85); }
+.leaflet-tile-pane {
+  filter: none; /* light tiles — no adjustment needed */
+}
 .leaflet-draw-toolbar a,
 .leaflet-bar a {
-  background-color: #141f1a !important;
-  color: #39ff14 !important;
-  border-color: #39ff14 !important;
+  background-color: var(--bg-surface) !important;
+  color: var(--accent) !important;
+  border-color: var(--border-strong) !important;
+  font-family: var(--font-mono) !important;
 }
 .leaflet-draw-toolbar a:hover,
 .leaflet-bar a:hover {
-  background-color: #1a3a1a !important;
+  background-color: var(--accent-light) !important;
+  border-color: var(--accent) !important;
 }
 .leaflet-popup-content-wrapper {
-  background: #141f1a;
-  color: #e8d9b8;
-  border: 1px solid #39ff14;
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  box-shadow: 0 4px 20px rgba(0,0,0,0.12);
+}
+.leaflet-popup-tip { background: var(--bg-surface); }
+.leaflet-control-attribution {
+  background: rgba(255,255,255,0.85) !important;
+  color: var(--text-muted) !important;
+  font-size: 10px !important;
+}
+
+/* ── Header ─────────────────────────────────────────────────────────────── */
+.tw-header {
+  background: var(--bg-header);
+  border-bottom: 1px solid rgba(255,255,255,0.08);
+}
+
+/* ── Panel / card surface ───────────────────────────────────────────────── */
+.tw-panel {
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+}
+.tw-panel-header {
+  background: var(--bg-panel);
+  border-bottom: 1px solid var(--border);
+  padding: 10px 16px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.tw-panel-header-label {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--text-secondary);
+  flex: 1;
+}
+
+/* ── Stat card ──────────────────────────────────────────────────────────── */
+.stat-card {
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  transition: border-color 0.2s, box-shadow 0.2s;
+}
+.stat-card:hover {
+  border-color: var(--accent);
+  box-shadow: 0 2px 12px rgba(45, 122, 58, 0.1);
+}
+
+/* ── Primary action button ──────────────────────────────────────────────── */
+.btn-primary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  background: var(--accent);
+  color: #fff;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  border: none;
+  border-radius: var(--radius-sm);
+  padding: 8px 18px;
+  cursor: pointer;
+  transition: background 0.2s, box-shadow 0.2s, transform 0.1s;
+}
+.btn-primary:hover:not(:disabled) {
+  background: #236130;
+  box-shadow: 0 2px 12px rgba(45, 122, 58, 0.35);
+}
+.btn-primary:active:not(:disabled) { transform: translateY(1px); }
+.btn-primary:disabled {
+  background: var(--border-strong);
+  color: var(--text-muted);
+  cursor: not-allowed;
+}
+
+/* Keep btn-neon as an alias for old components that still use it */
+.btn-neon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--accent);
+  color: #fff;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  border: 1px solid var(--accent);
+  border-radius: var(--radius-sm);
+  padding: 6px 14px;
+  cursor: pointer;
+  transition: background 0.2s, box-shadow 0.2s;
+}
+.btn-neon:hover:not(:disabled) {
+  background: #236130;
+  box-shadow: 0 2px 10px rgba(45, 122, 58, 0.3);
+}
+.btn-neon:disabled {
+  background: transparent;
+  border-color: var(--border-strong);
+  color: var(--text-muted);
+  cursor: not-allowed;
+}
+
+/* ── Progress bar ───────────────────────────────────────────────────────── */
+.progress-bar-inner {
+  background: linear-gradient(90deg, var(--accent), var(--accent-glow));
+  transition: width 0.5s cubic-bezier(0.4, 0, 0.2, 1);
   border-radius: 2px;
 }
-.leaflet-popup-tip { background: #141f1a; }
 
-/* ── Custom scrollbar ── */
-::-webkit-scrollbar { width: 4px; height: 4px; }
-::-webkit-scrollbar-track { background: #0c1210; }
-::-webkit-scrollbar-thumb { background: #2e7d20; border-radius: 2px; }
+/* ── Region badge ───────────────────────────────────────────────────────── */
+.region-badge {
+  background: rgba(255,255,255,0.95);
+  border: 1px solid var(--accent);
+  border-radius: var(--radius-sm);
+  color: var(--accent);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  padding: 4px 10px;
+}
 
-/* ── Scan line overlay ── */
+/* ── Scan overlay (subtle, not eye-straining) ───────────────────────────── */
 .scan-overlay {
   pointer-events: none;
   position: absolute;
@@ -58,36 +230,14 @@ body {
   background: repeating-linear-gradient(
     0deg,
     transparent,
-    transparent 2px,
-    rgba(57, 255, 20, 0.02) 2px,
-    rgba(57, 255, 20, 0.02) 4px
+    transparent 3px,
+    rgba(0,0,0,0.012) 3px,
+    rgba(0,0,0,0.012) 4px
   );
   z-index: 10;
 }
 
-/* ── CRT flicker ── */
-@keyframes crt-flicker {
-  0%, 100% { opacity: 1; }
-  92%  { opacity: 1; }
-  93%  { opacity: 0.8; }
-  94%  { opacity: 1; }
-  96%  { opacity: 0.9; }
-  97%  { opacity: 1; }
-}
-
-/* ── Terminal cursor ── */
-@keyframes blink {
-  0%, 100% { opacity: 1; }
-  50%  { opacity: 0; }
-}
-.cursor::after {
-  content: '█';
-  color: #39ff14;
-  animation: blink 1s step-end infinite;
-  margin-left: 2px;
-}
-
-/* ── Before/After slider ── */
+/* ── Before/After slider ────────────────────────────────────────────────── */
 .slider-thumb {
   -webkit-appearance: none;
   appearance: none;
@@ -100,78 +250,93 @@ body {
 }
 .slider-thumb::-webkit-slider-thumb {
   -webkit-appearance: none;
-  width: 28px;
-  height: 28px;
-  background: var(--void);
-  border: 2px solid var(--scan);
+  width: 32px;
+  height: 32px;
+  background: var(--bg-surface);
+  border: 2px solid var(--accent);
   border-radius: 50%;
   cursor: ew-resize;
-  box-shadow: 0 0 12px var(--scan), 0 0 24px rgba(57, 255, 20, 0.3);
+  box-shadow: 0 2px 12px rgba(45,122,58,0.35);
 }
 .slider-thumb::-moz-range-thumb {
-  width: 28px;
-  height: 28px;
-  background: var(--void);
-  border: 2px solid var(--scan);
+  width: 32px;
+  height: 32px;
+  background: var(--bg-surface);
+  border: 2px solid var(--accent);
   border-radius: 50%;
   cursor: ew-resize;
-  box-shadow: 0 0 12px var(--scan);
+  box-shadow: 0 2px 12px rgba(45,122,58,0.35);
 }
 
-/* ── Neon button ── */
-.btn-neon {
-  position: relative;
-  background: transparent;
-  border: 1px solid var(--scan);
-  color: var(--scan);
-  font-family: 'Space Mono', monospace;
-  letter-spacing: 0.1em;
-  text-transform: uppercase;
-  transition: all 0.2s;
-  overflow: hidden;
+/* ── Animations ─────────────────────────────────────────────────────────── */
+@keyframes slide-up {
+  from { opacity: 0; transform: translateY(8px); }
+  to   { opacity: 1; transform: translateY(0); }
 }
-.btn-neon::before {
-  content: '';
-  position: absolute;
-  inset: 0;
-  background: var(--scan);
-  transform: scaleX(0);
-  transform-origin: left;
-  transition: transform 0.3s ease;
-  z-index: -1;
-}
-.btn-neon:hover::before { transform: scaleX(1); }
-.btn-neon:hover {
-  color: var(--void);
-  box-shadow: 0 0 20px rgba(57, 255, 20, 0.4);
-}
-.btn-neon:disabled {
-  border-color: #2a4a2a;
-  color: #2a4a2a;
-  cursor: not-allowed;
-}
-.btn-neon:disabled::before { display: none; }
-
-/* ── Stat card ── */
-.stat-card {
-  background: rgba(57, 255, 20, 0.03);
-  border: 1px solid rgba(57, 255, 20, 0.15);
-  transition: border-color 0.3s, background 0.3s;
-}
-.stat-card:hover {
-  background: rgba(57, 255, 20, 0.06);
-  border-color: rgba(57, 255, 20, 0.35);
+.animate-slide-up {
+  animation: slide-up 0.3s ease forwards;
 }
 
-/* ── Progress bar ── */
-.progress-bar-inner {
-  background: linear-gradient(90deg, #2e7d20, #39ff14);
-  box-shadow: 0 0 8px rgba(57, 255, 20, 0.5);
-  transition: width 0.5s cubic-bezier(0.4, 0, 0.2, 1);
+@keyframes fade-in {
+  from { opacity: 0; }
+  to   { opacity: 1; }
+}
+.animate-fade-in {
+  animation: fade-in 0.4s ease forwards;
 }
 
-/* ── Typing text effect ── */
-@keyframes typewriter {
-  from { width: 0; }
-  to   { width: 100%; }
+/* ── Timeline job row ───────────────────────────────────────────────────── */
+.job-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--border);
+  transition: background 0.15s;
+  cursor: default;
 }
+.job-row.clickable {
+  cursor: pointer;
+}
+.job-row.clickable:hover {
+  background: var(--accent-light);
+}
+.job-row.active {
+  background: var(--accent-light);
+  border-left: 3px solid var(--accent);
+}
+
+/* ── Select / input base ────────────────────────────────────────────────── */
+.tw-select,
+.tw-input {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  padding: 6px 10px;
+  outline: none;
+  transition: border-color 0.2s, box-shadow 0.2s;
+}
+.tw-select:focus,
+.tw-input:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px rgba(45,122,58,0.12);
+}
+
+/* ── Status dot colors (used in JobTimeline) ────────────────────────────── */
+.dot-complete   { background: var(--status-ok); }
+.dot-failed     { background: var(--status-error); }
+.dot-queued     { background: var(--status-warn); }
+.dot-fetching   { background: #1565c0; animation: pulse 1.2s infinite; }
+.dot-detecting  { background: #6a1b9a; animation: pulse 1.2s infinite; }
+.dot-predicting { background: var(--accent); animation: pulse 1.2s infinite; }
+
+@keyframes pulse {
+  0%, 100% { opacity: 1; }
+  50%       { opacity: 0.4; }
+}
+
+/* Heatmap overlay — crisp edges */
+.tw-heatmap-overlay { image-rendering: pixelated; }

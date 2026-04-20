@@ -5,87 +5,100 @@ import { listJobs } from "@/lib/api";
 import type { Job } from "@/lib/types";
 
 const STATUS_DOT: Record<string, string> = {
-  complete:   "bg-scan",
-  failed:     "bg-red-500",
-  queued:     "bg-yellow-500",
-  fetching:   "bg-blue-400 animate-pulse",
-  detecting:  "bg-purple-400 animate-pulse",
-  predicting: "bg-earth-400 animate-pulse",
+  complete:   "dot-complete",
+  failed:     "dot-failed",
+  queued:     "dot-queued",
+  fetching:   "dot-fetching",
+  detecting:  "dot-detecting",
+  predicting: "dot-predicting",
+};
+
+const STATUS_LABEL: Record<string, string> = {
+  complete:   "Complete",
+  failed:     "Failed",
+  queued:     "Queued",
+  fetching:   "Fetching",
+  detecting:  "Detecting",
+  predicting: "Predicting",
 };
 
 interface Props {
-  onSelectJob: (jobId: string) => void;
-  activeJobId: string | null;
+  onSelectJob:  (jobId: string) => void;
+  activeJobId:  string | null;
 }
 
 export default function JobTimeline({ onSelectJob, activeJobId }: Props) {
-  const [jobs, setJobs] = useState<Job[]>([]);
+  const [jobs, setJobs]         = useState<Job[]>([]);
   const [expanded, setExpanded] = useState(true);
 
   useEffect(() => {
-    const load = () => listJobs().then(setJobs);
+    const load = () => listJobs().then(setJobs).catch(() => {});
     load();
     const interval = setInterval(load, 5000);
     return () => clearInterval(interval);
   }, []);
 
   return (
-    <div className="flex flex-col flex-1">
+    <div className="flex flex-col flex-1 bg-[var(--bg-surface)]">
       {/* Header */}
       <div
-        className="flex items-center gap-2 px-4 py-3 border-b border-earth-700/30 cursor-pointer select-none hover:bg-earth-900/20 transition-colors"
+        className="tw-panel-header cursor-pointer select-none hover:bg-[var(--accent-light)] transition-colors"
         onClick={() => setExpanded(!expanded)}
       >
-        <div className="w-1 h-4 bg-sand-300/60" />
-        <span className="font-mono text-xs tracking-widest text-earth-500 flex-1">
-          JOB HISTORY
+        <svg width="12" height="12" viewBox="0 0 12 12" fill="none" className="text-[var(--text-muted)]">
+          <rect x="0" y="0" width="5" height="5" rx="1" fill="currentColor" opacity="0.6"/>
+          <rect x="7" y="0" width="5" height="5" rx="1" fill="currentColor" opacity="0.4"/>
+          <rect x="0" y="7" width="5" height="5" rx="1" fill="currentColor" opacity="0.4"/>
+          <rect x="7" y="7" width="5" height="5" rx="1" fill="currentColor" opacity="0.6"/>
+        </svg>
+        <span className="tw-panel-header-label">Job History</span>
+        <span className="font-mono text-[10px] text-[var(--text-muted)] bg-[var(--border)] px-1.5 py-0.5 rounded mr-1">
+          {jobs.length}
         </span>
-        <span className="font-mono text-xs text-earth-700 mr-2">{jobs.length}</span>
-        <span className="font-mono text-xs text-earth-700">{expanded ? "▼" : "▶"}</span>
+        <span className="text-[var(--text-muted)] text-xs">{expanded ? "▾" : "▸"}</span>
       </div>
 
       {expanded && (
         <div className="overflow-y-auto flex-1">
           {jobs.length === 0 && (
-            <div className="px-4 py-8 text-center font-mono text-xs text-earth-800">
-              NO JOBS FOUND
+            <div className="px-4 py-10 text-center">
+              <div className="text-2xl mb-2 opacity-30">📡</div>
+              <p className="font-mono text-xs text-[var(--text-muted)]">No jobs yet</p>
+              <p className="font-mono text-[10px] text-[var(--border-strong)] mt-1">Draw a region and run an analysis</p>
             </div>
           )}
 
-          {jobs.map((job) => (
+          {jobs.map(job => (
             <div
               key={job.jobId}
               onClick={() => job.status === "complete" && onSelectJob(job.jobId)}
-              className={`
-                flex items-center gap-3 px-4 py-3 border-b border-earth-900/50
-                transition-colors
-                ${job.status === "complete" ? "cursor-pointer hover:bg-earth-900/30" : "cursor-default"}
-                ${activeJobId === job.jobId ? "bg-earth-900/40 border-l-2 border-l-scan" : "border-l-2 border-l-transparent"}
-              `}
+              className={`job-row ${job.status === "complete" ? "clickable" : ""} ${activeJobId === job.jobId ? "active" : ""}`}
             >
               {/* Status dot */}
-              <div className={`w-2 h-2 rounded-full flex-shrink-0 ${STATUS_DOT[job.status] || "bg-earth-700"}`} />
+              <div className={`w-2 h-2 rounded-full flex-shrink-0 ${STATUS_DOT[job.status] ?? "bg-gray-400"}`} />
 
-              {/* Years */}
-              <span className="font-mono text-xs text-sand-200 flex-shrink-0 w-16">
-                {job.yearA}→{job.yearB}
+              {/* Year range */}
+              <span className="font-mono text-xs font-semibold text-[var(--text-primary)] flex-shrink-0 w-16">
+                {job.yearA}–{job.yearB}
               </span>
 
-              {/* Changed pct */}
-              {job.results?.changedPct !== undefined && (
-                <span className="font-mono text-xs text-scan w-14 flex-shrink-0">
+              {/* Changed % */}
+              {job.results?.changedPct !== undefined ? (
+                <span className="font-mono text-xs text-[var(--accent)] font-semibold w-14 flex-shrink-0">
                   {job.results.changedPct.toFixed(1)}%
                 </span>
+              ) : (
+                <span className="w-14 flex-shrink-0" />
               )}
 
               {/* Status label */}
-              <span className="font-mono text-xs text-earth-600 flex-1 truncate">
-                {job.status.toUpperCase()}
+              <span className="font-mono text-[11px] text-[var(--text-muted)] flex-1 truncate">
+                {STATUS_LABEL[job.status] ?? job.status}
               </span>
 
               {/* Date */}
-              <span className="font-mono text-xs text-earth-700 flex-shrink-0">
-                {new Date(job.createdAt).toLocaleDateString()}
+              <span className="font-mono text-[10px] text-[var(--border-strong)] flex-shrink-0">
+                {new Date(job.createdAt).toLocaleDateString(undefined, { month: "short", day: "numeric" })}
               </span>
             </div>
           ))}

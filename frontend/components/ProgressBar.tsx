@@ -3,55 +3,66 @@
 import type { ProgressEvent } from "@/lib/types";
 
 const STATUS_LABELS: Record<string, string> = {
-  queued:     "QUEUED",
-  fetching:   "FETCHING GEE DATA",
-  detecting:  "CHANGE DETECTION",
-  predicting: "FUTURE PREDICTION",
-  complete:   "COMPLETE",
-  failed:     "FAILED",
+  queued:     "Queued",
+  fetching:   "Fetching Satellite Data",
+  detecting:  "Running Change Detection",
+  predicting: "Predicting Future State",
+  complete:   "Complete",
+  failed:     "Failed",
 };
 
-interface Props {
-  event: ProgressEvent;
-}
+const STATUS_COLORS: Record<string, string> = {
+  queued:     "text-amber-600",
+  fetching:   "text-blue-600",
+  detecting:  "text-purple-600",
+  predicting: "text-[var(--accent)]",
+  complete:   "text-[var(--accent)]",
+  failed:     "text-red-600",
+};
+
+const DOT_COLORS: Record<string, string> = {
+  queued:     "bg-amber-400",
+  fetching:   "bg-blue-500 animate-pulse",
+  detecting:  "bg-purple-500 animate-pulse",
+  predicting: "bg-[var(--accent)] animate-pulse",
+  complete:   "bg-[var(--accent)]",
+  failed:     "bg-red-500",
+};
+
+interface Props { event: ProgressEvent }
 
 export default function ProgressBar({ event }: Props) {
   const isFailed = event.status === "failed";
   const isDone   = event.status === "complete";
 
   return (
-    <div className="space-y-1.5">
+    <div className="space-y-2 p-3 bg-[var(--bg-panel)] border border-[var(--border)] rounded-md">
       {/* Status row */}
       <div className="flex items-center justify-between">
         <div className="flex items-center gap-2">
-          {!isDone && !isFailed && (
-            <div className="w-1.5 h-1.5 rounded-full bg-scan animate-pulse" />
-          )}
-          {isDone && <div className="w-1.5 h-1.5 rounded-full bg-earth-400" />}
-          {isFailed && <div className="w-1.5 h-1.5 rounded-full bg-red-500" />}
-
-          <span className="font-mono text-xs text-earth-400">
-            {STATUS_LABELS[event.status] || event.status.toUpperCase()}
+          <div className={`w-2 h-2 rounded-full flex-shrink-0 ${DOT_COLORS[event.status] ?? "bg-gray-400"}`} />
+          <span className={`font-mono text-xs font-semibold ${STATUS_COLORS[event.status] ?? "text-[var(--text-secondary)]"}`}>
+            {STATUS_LABELS[event.status] ?? event.status}
           </span>
         </div>
-        <span className="font-mono text-xs tabular-nums text-earth-600">
+        <span className="font-mono text-xs tabular-nums text-[var(--text-muted)] font-medium">
           {event.progress}%
         </span>
       </div>
 
       {/* Bar track */}
-      <div className="h-1 bg-earth-900 border border-earth-800 overflow-hidden">
+      <div className="h-1.5 bg-[var(--border)] rounded-full overflow-hidden">
         <div
-          className={`h-full progress-bar-inner ${
-            isFailed ? "!bg-red-700 !shadow-none" : ""
-          }`}
+          className={`h-full rounded-full progress-bar-inner ${isFailed ? "!bg-red-400" : ""}`}
           style={{ width: `${event.progress}%` }}
         />
       </div>
 
       {/* Message */}
-      <p className="font-mono text-xs text-earth-600 truncate">
-        {isFailed ? `⚠ ${event.error || "Unknown error"}` : event.message}
+      <p className="font-mono text-[11px] text-[var(--text-muted)] truncate">
+        {isFailed
+          ? `⚠ ${event.error || "Analysis failed — check worker logs"}`
+          : event.message}
       </p>
     </div>
   );

@@ -2,8 +2,10 @@
 
 import { useState, useEffect } from "react";
 
+const API = process.env.NEXT_PUBLIC_API_URL || "http://localhost:3001";
+
 export default function Header() {
-  const [time, setTime] = useState("");
+  const [time, setTime]         = useState("");
   const [apiStatus, setApiStatus] = useState<"ok" | "err" | "checking">("checking");
 
   useEffect(() => {
@@ -14,56 +16,61 @@ export default function Header() {
   }, []);
 
   useEffect(() => {
-    fetch("http://localhost:3001/health")
-      .then((r) => setApiStatus(r.ok ? "ok" : "err"))
+    fetch(`${API}/health`)
+      .then(r => setApiStatus(r.ok ? "ok" : "err"))
       .catch(() => setApiStatus("err"));
   }, []);
 
   return (
-    <header className="h-14 border-b border-earth-700/40 bg-terminal flex items-center px-6 gap-6 flex-shrink-0">
+    <header className="tw-header h-14 flex items-center px-5 gap-5 flex-shrink-0">
       {/* Logo */}
-      <div className="flex items-center gap-3">
-        <div className="w-7 h-7 relative">
-          <div className="absolute inset-0 border border-scan rounded-sm opacity-60" />
-          <div className="absolute inset-1 border border-scan/40 rounded-sm" />
-          <div className="absolute inset-0 flex items-center justify-center">
-            <div className="w-1.5 h-1.5 bg-scan rounded-full animate-pulse" />
+      <div className="flex items-center gap-2.5">
+        {/* Icon: simple satellite dish shape */}
+        <div className="w-7 h-7 rounded-md bg-accent/20 border border-accent/40 flex items-center justify-center flex-shrink-0">
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
+            <circle cx="8" cy="8" r="2.5" fill="#4caf50"/>
+            <path d="M8 1v2M8 13v2M1 8h2M13 8h2" stroke="#4caf50" strokeWidth="1.5" strokeLinecap="round"/>
+            <path d="M3.5 3.5l1.4 1.4M11.1 11.1l1.4 1.4M11.1 4.9l-1.4 1.4M4.9 11.1l-1.4 1.4" stroke="#4caf50" strokeWidth="1" strokeLinecap="round" opacity="0.6"/>
+          </svg>
+        </div>
+
+        <div>
+          <div className="font-display font-bold text-sm tracking-wide text-white leading-none">
+            Terra<span className="text-accent-glow">Watch</span>
+          </div>
+          <div className="font-mono text-[9px] text-white/40 tracking-widest uppercase leading-none mt-0.5">
+            Satellite Intelligence
           </div>
         </div>
-        <span className="font-display font-800 text-sm tracking-[0.3em] text-sand-200 uppercase">
-          Terra<span className="text-scan">Watch</span>
-        </span>
       </div>
 
-      <div className="h-4 w-px bg-earth-700/50" />
+      <div className="h-5 w-px bg-white/10" />
 
-      {/* Subtitle */}
-      <span className="font-mono text-xs text-earth-500 hidden md:block">
-        SATELLITE ENVIRONMENTAL INTELLIGENCE
+      {/* Nav label */}
+      <span className="font-mono text-xs text-white/40 hidden md:block tracking-wide">
+        Environmental Change Detection
       </span>
 
       <div className="flex-1" />
 
-      {/* Status indicators */}
+      {/* Status + time */}
       <div className="flex items-center gap-4">
-        <div className="flex items-center gap-2">
-          <div
-            className={`w-1.5 h-1.5 rounded-full ${
-              apiStatus === "ok"
-                ? "bg-scan animate-pulse"
-                : apiStatus === "err"
-                ? "bg-red-500"
-                : "bg-yellow-500"
-            }`}
-          />
-          <span className="font-mono text-xs text-earth-500">
-            {apiStatus === "ok" ? "CONNECTED" : apiStatus === "err" ? "OFFLINE" : "..."}
+        {/* API status */}
+        <div className="flex items-center gap-1.5">
+          <div className={`w-1.5 h-1.5 rounded-full ${
+            apiStatus === "ok"       ? "bg-accent-glow" :
+            apiStatus === "err"      ? "bg-red-400" :
+                                       "bg-yellow-400"
+          }`} />
+          <span className="font-mono text-[11px] text-white/50">
+            {apiStatus === "ok" ? "API ONLINE" : apiStatus === "err" ? "API OFFLINE" : "CONNECTING"}
           </span>
         </div>
 
-        <div className="h-4 w-px bg-earth-700/50" />
+        <div className="h-4 w-px bg-white/10" />
 
-        <span className="font-mono text-xs text-earth-600 tabular-nums hidden sm:block">
+        {/* Clock */}
+        <span className="font-mono text-[11px] text-white/35 tabular-nums hidden sm:block">
           {time} UTC
         </span>
       </div>
