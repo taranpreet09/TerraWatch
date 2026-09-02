@@ -21,9 +21,10 @@ from pathlib import Path
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
-from typing import List, Optional
+from typing import List, Optional, Tuple
 import segmentation_models_pytorch as smp
 from PIL import Image as PILImage
+from scipy.ndimage import label as cc_label
 
 # ── Config ───────────────────────────────────────────────────────────────
 MODELS_DIR = Path('D:/Projects/TerraWatch/models')
@@ -44,9 +45,20 @@ BAND_IDX = {
 }
 N_BANDS = 8
 
+# Bands fed to the new 6-channel India U-Net.  Must match train_india.py
+# DEFAULT_CHANNELS = [0, 1, 2, 3, 4, 5]  →  B, G, R, NIR, NDVI, NDWI.
+BANDS_INDIA_6 = [
+    BAND_IDX['B2'],
+    BAND_IDX['B3'],
+    BAND_IDX['B4'],
+    BAND_IDX['B8'],
+    BAND_IDX['NDVI'],
+    BAND_IDX['NDWI'],
+]
+
 # ── Per-category config ───────────────────────────────────────────────────
 # primary_index: which band (index) to extract for prediction and mean reporting
-# detect_bands:  which 3 channels to feed the U-Net (RGB-like triplet)
+# detect_bands:  which 3 channels to feed the legacy 3-channel fallback U-Net
 # heatmap_color: (R, G, B) base color for the change heatmap
 # threshold_default: Otsu fallback threshold
 
@@ -92,25 +104,54 @@ print(f'🤖 TerraWatch AI Service — device: {DEVICE}')
 
 
 # ── App ───────────────────────────────────────────────────────────────────
-unet_model     = None
-convlstm_model = None
+# Primary detection model: 6-channel India U-Net trained on Sentinel-2 +
+# Hansen forest-loss labels (train_india.py).  Handles deforestation and
+# general vegetation change.
+unet_india_model    = None   # 6-channel: B, G, R, NIR, NDVI, NDWI
+unet_fallback_model = None   # 3-channel LEVIR-CD, used for urban/water/landuse
+convlstm_model      = None
+
+# Analysis types routed to the India 6-channel model
+DEFOREST_TYPES = {'deforestation', 'vegetation'}
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Load models at startup (replaces deprecated @app.on_event)."""
-    global unet_model, convlstm_model
+    global unet_india_model, unet_fallback_model, convlstm_model
 
-    unet_path = MODELS_DIR / 'unet_change_detection.pth'
-    if unet_path.exists():
-        unet_model = SiameseUNet().to(DEVICE)
-        unet_model.load_state_dict(
-            torch.load(unet_path, map_location=DEVICE, weights_only=True)
+    # 1. Load the 6-channel India deforestation/vegetation model
+    #    Trained by train_india.py with `--encoder resnet34`.
+    india_path = MODELS_DIR / 'unet_india_deforestation.pth'
+    if india_path.exists():
+        unet_india_model = SiameseUNet(
+            in_channels=len(BANDS_INDIA_6),
+            encoder_name='resnet34',
+        ).to(DEVICE)
+        unet_india_model.load_state_dict(
+            torch.load(india_path, map_location=DEVICE, weights_only=True)
         )
-        unet_model.eval()
-        print(f'✅ U-Net loaded from {unet_path}')
+        unet_india_model.eval()
+        print(f'✅ India U-Net (6-ch, resnet34) loaded from {india_path}')
     else:
-        print(f'⚠️  U-Net weights not found at {unet_path}')
+        print(f'⚠️  India U-Net not found at {india_path}')
 
+    # 2. Load original LEVIR-CD model (3-channel, resnet18) as fallback for
+    #    urban / water / landuse and if the India model is missing.
+    fallback_path = MODELS_DIR / 'unet_change_detection.pth'
+    if fallback_path.exists():
+        unet_fallback_model = SiameseUNet(
+            in_channels=3,
+            encoder_name='resnet18',
+        ).to(DEVICE)
+        unet_fallback_model.load_state_dict(
+            torch.load(fallback_path, map_location=DEVICE, weights_only=True)
+        )
+        unet_fallback_model.eval()
+        print(f'✅ Fallback U-Net (3-ch, resnet18) loaded from {fallback_path}')
+    else:
+        print(f'⚠️  Fallback U-Net not found at {fallback_path}')
+
+    # 4. ConvLSTM predictor (shared by all pipelines)
     convlstm_path = MODELS_DIR / 'convlstm_predictor.pth'
     if convlstm_path.exists():
         convlstm_model = ConvLSTMPredictor().to(DEVICE)
@@ -138,16 +179,25 @@ app.add_middleware(
 # ── Model definitions ─────────────────────────────────────────────────────
 
 class SiameseUNet(nn.Module):
-    """Phase 2: Change detection between two satellite images."""
-    def __init__(self):
+    """
+    Phase 2: Change detection between two satellite images.
+
+    Two variants are used at runtime:
+      6 channels, resnet34 encoder → new India model (B, G, R, NIR, NDVI, NDWI)
+      3 channels, resnet18 encoder → legacy LEVIR-CD fallback (RGB / NIR)
+    Architecture must match the checkpoint that will be loaded on top.
+    """
+    def __init__(self, in_channels: int = 6, encoder_name: str = 'resnet34'):
         super().__init__()
         base = smp.Unet(
-            encoder_name='resnet18',
+            encoder_name=encoder_name,
             encoder_weights=None,
-            in_channels=3,
+            in_channels=in_channels,
             classes=1,
             activation=None,
         )
+        self.in_channels  = in_channels
+        self.encoder_name = encoder_name
         self.enc = base.encoder
         self.dec = base.decoder
         self.seg = base.segmentation_head
@@ -267,21 +317,29 @@ def extract_index(arr: np.ndarray, band_idx: int) -> np.ndarray:
 
 def preprocess_for_unet(arr: np.ndarray, band_indices: List[int]) -> torch.Tensor:
     """
-    Pick 3 bands from (H, W, N_BANDS), percentile-stretch, return (1, 3, H, W) tensor.
-    """
-    arr = ensure_array(arr)
-    rgb = np.stack([arr[:, :, i] for i in band_indices], axis=-1).copy()  # (H, W, 3)
+    Pick N bands from (H, W, N_BANDS), apply per-channel 2/98 percentile
+    stretch to [0, 1], and return a (1, N, H, W) float tensor on DEVICE.
 
-    for i in range(3):
-        ch    = rgb[:, :, i]
+    Stretch matches train_india.py IndiaDataset._stretch so inference sees
+    the same statistics as training.  N is len(band_indices):
+        6 →  new India model (indices [0,1,2,3,4,5] = B,G,R,NIR,NDVI,NDWI)
+        3 →  legacy fallback (category-specific RGB / NIR triplet)
+    """
+    arr   = ensure_array(arr)
+    stack = np.stack([arr[:, :, i] for i in band_indices], axis=-1).copy()  # (H, W, N)
+
+    for i in range(stack.shape[-1]):
+        ch    = stack[:, :, i]
         valid = ch[np.isfinite(ch)]
         if len(valid) == 0:
             continue
         p2, p98 = np.percentile(valid, (2, 98))
-        rgb[:, :, i] = np.clip((ch - p2) / (p98 - p2 + 1e-8), 0, 1)
+        if p98 <= p2:
+            continue
+        stack[:, :, i] = np.clip((ch - p2) / (p98 - p2 + 1e-8), 0, 1)
 
-    rgb = np.nan_to_num(rgb, nan=0.0)
-    return torch.from_numpy(rgb).permute(2, 0, 1).unsqueeze(0).float().to(DEVICE)
+    stack = np.nan_to_num(stack, nan=0.0)
+    return torch.from_numpy(stack).permute(2, 0, 1).unsqueeze(0).float().to(DEVICE)
 
 
 def predict_full_frame_batched(
@@ -391,30 +449,48 @@ class PredictResponse(BaseModel):
 @app.get('/health')
 def health():
     return {
-        'status':   'ok',
-        'device':   str(DEVICE),
-        'unet':     unet_model is not None,
-        'convlstm': convlstm_model is not None,
+        'status':        'ok',
+        'device':        str(DEVICE),
+        'unet_india':    unet_india_model is not None,
+        'unet_fallback': unet_fallback_model is not None,
+        'convlstm':      convlstm_model is not None,
     }
 
 
 @app.post('/detect', response_model=DetectResponse)
 def detect_change(req: DetectRequest):
-    if unet_model is None:
-        raise HTTPException(503, 'U-Net model not loaded')
-
+    # Route:
+    #   deforestation / vegetation → 6-channel India model (preferred)
+    #   everything else            → 3-channel LEVIR-CD fallback
+    #   India model is also fallback-fallback for its own categories.
     cfg = CATEGORY_CONFIG.get(req.analysis_type, CATEGORY_CONFIG['vegetation'])
-    print(f'  /detect  analysis_type={req.analysis_type}  bands={cfg["detect_bands"]}')
+
+    if req.analysis_type in DEFOREST_TYPES and unet_india_model is not None:
+        model       = unet_india_model
+        model_name  = 'india_6ch'
+        band_idxs   = BANDS_INDIA_6
+    elif unet_fallback_model is not None:
+        model       = unet_fallback_model
+        model_name  = 'fallback_3ch'
+        band_idxs   = cfg['detect_bands']
+    elif unet_india_model is not None:
+        # Last resort for non-veg categories when only the India model exists.
+        model       = unet_india_model
+        model_name  = 'india_6ch(forced)'
+        band_idxs   = BANDS_INDIA_6
+    else:
+        raise HTTPException(503, 'No U-Net model available')
+
+    print(f'  /detect  analysis_type={req.analysis_type}  model={model_name}  bands={band_idxs}')
 
     arr_a = ensure_array(decode_array(req.array_a))
     arr_b = ensure_array(decode_array(req.array_b))
 
-    # Feed category-appropriate band triplet to U-Net
-    tensor_a = preprocess_for_unet(arr_a, cfg['detect_bands'])
-    tensor_b = preprocess_for_unet(arr_b, cfg['detect_bands'])
+    tensor_a = preprocess_for_unet(arr_a, band_idxs)
+    tensor_b = preprocess_for_unet(arr_b, band_idxs)
 
     with torch.no_grad():
-        logits = unet_model(tensor_a, tensor_b)
+        logits = model(tensor_a, tensor_b)
         prob   = torch.sigmoid(logits).squeeze().cpu().numpy()
 
     torch.cuda.empty_cache()
@@ -481,4 +557,280 @@ def predict_future(req: PredictRequest):
         trend           = trend,
         predicted_year  = predicted_year,
         index_label     = cfg['label'],
+    )
+
+
+# ═════════════════════════════════════════════════════════════════════════
+# Tiled detection pipeline
+#
+# Fixes the "big AOI → blurred hotspot" problem: any AOI, no matter how
+# large, is split by gee_fetch.py into a grid of native-resolution 256×256
+# tiles.  Each tile is inferred independently with its own per-tile Otsu
+# threshold, then stitched into a mosaic.  A connected-component pass on
+# the binary mosaic identifies the single largest cleared cluster (the
+# "hotspot") and reports its true area in hectares plus a geo-location —
+# so a 3-hectare clear-cut inside a 100 km² AOI is no longer hidden by
+# global averaging.
+# ═════════════════════════════════════════════════════════════════════════
+
+TILE_SIZE_PX      = 256
+NATIVE_M_PER_PX   = 10                              # matches gee_fetch.py
+HECTARE_PER_PX    = (NATIVE_M_PER_PX * NATIVE_M_PER_PX) / 10_000.0   # 100 m² / 10 000
+MAX_HOTSPOTS_KEEP = 5
+
+
+class TileInput(BaseModel):
+    row:  int
+    col:  int
+    path_a: str
+    path_b: str
+    bbox:   List[float]                             # [lon_min, lat_min, lon_max, lat_max]
+
+
+class HotspotInfo(BaseModel):
+    area_hectares:   float
+    area_pixels:     int
+    changed_pct:     float                          # density inside the hotspot's bbox
+    center_lat:      float
+    center_lon:      float
+    bbox:            List[float]                    # [lon_min, lat_min, lon_max, lat_max]
+
+
+class DetectTiledRequest(BaseModel):
+    tiles:         List[TileInput]
+    grid:          List[int]                        # [n_rows, n_cols]
+    bbox:          List[float]                      # AOI bbox [lon_min, lat_min, lon_max, lat_max]
+    year_a:        int
+    year_b:        int
+    analysis_type: str = 'deforestation'
+
+
+class DetectTiledResponse(BaseModel):
+    # ── Fields kept identical to DetectResponse so the worker + frontend
+    #    can consume both endpoints interchangeably.
+    change_mask:    str
+    change_prob:    str
+    changed_pct:    float
+    mean_prob:      float
+    change_heatmap: str
+    primary_index:  float
+    index_label:    str
+    year_a:         int
+    year_b:         int
+    # ── New fields
+    tile_grid:      List[int]
+    hotspot:        Optional[HotspotInfo] = None
+    hotspots:       List[HotspotInfo]     = []
+
+
+# ── Shared model routing ──────────────────────────────────────────────────
+def _route_model(analysis_type: str):
+    """
+    Return (model, model_name, band_idxs, cfg) for the given analysis type.
+    Extracted from /detect so /detect_tiled can reuse it verbatim.
+    """
+    cfg = CATEGORY_CONFIG.get(analysis_type, CATEGORY_CONFIG['vegetation'])
+
+    if analysis_type in DEFOREST_TYPES and unet_india_model is not None:
+        return unet_india_model,    'india_6ch',      BANDS_INDIA_6,     cfg
+    if unet_fallback_model is not None:
+        return unet_fallback_model, 'fallback_3ch',   cfg['detect_bands'], cfg
+    if unet_india_model is not None:
+        return unet_india_model,    'india_6ch(forced)', BANDS_INDIA_6,  cfg
+    raise HTTPException(503, 'No U-Net model available')
+
+
+# ── Per-tile inference ────────────────────────────────────────────────────
+def _detect_one_tile(model, band_idxs: List[int], threshold_default: float,
+                     arr_a: np.ndarray, arr_b: np.ndarray
+                     ) -> Tuple[np.ndarray, np.ndarray, float]:
+    """
+    Run the Siamese U-Net on one tile and return (prob, mask, threshold_used).
+    Each tile gets its own Otsu split — this is what stops a single large
+    homogeneous background from swallowing a small severe hotspot.
+    """
+    tensor_a = preprocess_for_unet(arr_a, band_idxs)
+    tensor_b = preprocess_for_unet(arr_b, band_idxs)
+
+    with torch.no_grad():
+        logits = model(tensor_a, tensor_b)
+        prob   = torch.sigmoid(logits).squeeze().cpu().numpy().astype(np.float32)
+
+    thr  = adaptive_threshold(prob, default=threshold_default)
+    mask = (prob > thr).astype(np.uint8)
+    return prob, mask, thr
+
+
+# ── Mosaic stitching + hotspot ────────────────────────────────────────────
+def _stitch_mosaic(tile_records: List[dict], n_rows: int, n_cols: int
+                   ) -> Tuple[np.ndarray, np.ndarray]:
+    """Build (H, W) mosaic arrays for probability and binary mask."""
+    H = n_rows * TILE_SIZE_PX
+    W = n_cols * TILE_SIZE_PX
+    prob_mosaic = np.zeros((H, W), dtype=np.float32)
+    mask_mosaic = np.zeros((H, W), dtype=np.uint8)
+
+    for rec in tile_records:
+        r, c = rec['row'], rec['col']
+        y0   = r * TILE_SIZE_PX
+        x0   = c * TILE_SIZE_PX
+        prob_mosaic[y0:y0+TILE_SIZE_PX, x0:x0+TILE_SIZE_PX] = rec['prob']
+        mask_mosaic[y0:y0+TILE_SIZE_PX, x0:x0+TILE_SIZE_PX] = rec['mask']
+
+    return prob_mosaic, mask_mosaic
+
+
+def _pixel_to_lonlat(x: float, y: float, W: int, H: int,
+                     aoi_bbox: List[float]) -> Tuple[float, float]:
+    """
+    Convert mosaic pixel (x, y) → (lon, lat).
+    x = 0 is the west edge, y = 0 is the north edge.
+    """
+    lon_min, lat_min, lon_max, lat_max = aoi_bbox
+    frac_x = x / max(W, 1)
+    frac_y = y / max(H, 1)
+    lon    = lon_min + frac_x * (lon_max - lon_min)
+    lat    = lat_max - frac_y * (lat_max - lat_min)
+    return lon, lat
+
+
+def _find_hotspots(mask: np.ndarray, prob: np.ndarray, aoi_bbox: List[float],
+                   min_area_px: int = 25, top_k: int = MAX_HOTSPOTS_KEEP
+                   ) -> List[HotspotInfo]:
+    """
+    Connected-component analysis on the binary change mask.  Returns
+    hotspots sorted by pixel area descending.  min_area_px filters out
+    salt-and-pepper noise (25 px @ 10 m ≈ 0.25 ha).
+    """
+    if mask.sum() == 0:
+        return []
+
+    # 8-connectivity (diagonals count) — matches how humans see a "patch"
+    structure = np.ones((3, 3), dtype=np.uint8)
+    labeled, n_components = cc_label(mask, structure=structure)
+    if n_components == 0:
+        return []
+
+    H, W = mask.shape
+    components = []
+    for i in range(1, n_components + 1):
+        component_mask = labeled == i
+        area_px = int(component_mask.sum())
+        if area_px < min_area_px:
+            continue
+
+        ys, xs = np.where(component_mask)
+        y_min, y_max = int(ys.min()), int(ys.max())
+        x_min, x_max = int(xs.min()), int(xs.max())
+
+        # Weighted centroid (heavier where prob is higher — more confident)
+        weights = prob[component_mask]
+        w_sum   = float(weights.sum()) or 1.0
+        cy      = float((ys * weights).sum() / w_sum)
+        cx      = float((xs * weights).sum() / w_sum)
+
+        cx_lon, cy_lat = _pixel_to_lonlat(cx, cy, W, H, aoi_bbox)
+        lon_w, lat_n   = _pixel_to_lonlat(x_min,     y_min,     W, H, aoi_bbox)
+        lon_e, lat_s   = _pixel_to_lonlat(x_max + 1, y_max + 1, W, H, aoi_bbox)
+
+        bbox_px_area = (y_max - y_min + 1) * (x_max - x_min + 1)
+        density_pct  = float(area_px) / max(1, bbox_px_area) * 100.0
+
+        components.append(HotspotInfo(
+            area_hectares = round(area_px * HECTARE_PER_PX, 3),
+            area_pixels   = area_px,
+            changed_pct   = round(density_pct, 2),
+            center_lat    = round(cy_lat, 6),
+            center_lon    = round(cx_lon, 6),
+            bbox          = [lon_w, lat_s, lon_e, lat_n],
+        ))
+
+    components.sort(key=lambda h: h.area_pixels, reverse=True)
+    return components[:top_k]
+
+
+# ── /detect_tiled endpoint ────────────────────────────────────────────────
+@app.post('/detect_tiled', response_model=DetectTiledResponse)
+def detect_change_tiled(req: DetectTiledRequest):
+    if not req.tiles:
+        raise HTTPException(400, 'No tiles supplied')
+
+    n_rows, n_cols = req.grid[0], req.grid[1]
+    model, model_name, band_idxs, cfg = _route_model(req.analysis_type)
+
+    print(f'  /detect_tiled  analysis_type={req.analysis_type}  model={model_name}  '
+          f'grid={n_rows}×{n_cols}  tiles={len(req.tiles)}  bands={band_idxs}')
+
+    tile_records = []
+    primary_idx_values = []   # aggregate primary-index reading over all changed pixels
+
+    for tile in req.tiles:
+        try:
+            arr_a = ensure_array(np.load(tile.path_a))
+            arr_b = ensure_array(np.load(tile.path_b))
+        except Exception as e:
+            raise HTTPException(400, f'Could not read tile r{tile.row}c{tile.col}: {e}')
+
+        prob, mask, thr = _detect_one_tile(model, band_idxs, cfg['threshold'], arr_a, arr_b)
+
+        # Primary index (NDVI for deforestation) sampled from the "after" tile,
+        # confined to changed pixels — this preserves the semantic in the API.
+        idx_b = extract_index(arr_b, cfg['primary_index'])
+        if mask.any():
+            primary_idx_values.append(idx_b[mask == 1])
+
+        tile_records.append({
+            'row':  tile.row,
+            'col':  tile.col,
+            'prob': prob,
+            'mask': mask,
+            'thr':  thr,
+        })
+
+    torch.cuda.empty_cache()
+
+    # ── Stitch ────────────────────────────────────────────────────────────
+    prob_mosaic, mask_mosaic = _stitch_mosaic(tile_records, n_rows, n_cols)
+
+    changed_pct = float(mask_mosaic.mean() * 100)
+    mean_prob   = float(prob_mosaic.mean())
+
+    if primary_idx_values:
+        joined = np.concatenate(primary_idx_values)
+        primary_index = float(joined.mean())
+    else:
+        # No change anywhere — fall back to the whole-mosaic mean of the index
+        # of the last tile we saw (representative enough for a "no change" result).
+        idx_b_last = extract_index(ensure_array(np.load(req.tiles[-1].path_b)),
+                                    cfg['primary_index'])
+        primary_index = float(idx_b_last.mean())
+
+    # ── Hotspot ───────────────────────────────────────────────────────────
+    hotspots = _find_hotspots(mask_mosaic, prob_mosaic, req.bbox)
+
+    # ── Heatmap PNG ───────────────────────────────────────────────────────
+    heatmap_png = make_heatmap_png(prob_mosaic, cfg['heatmap_color'])
+
+    thrs = [round(t['thr'], 3) for t in tile_records]
+    print(f'  per-tile thresholds: {thrs}')
+    print(f'  changed={changed_pct:.2f}%  {cfg["label"]}={primary_index:.4f}  '
+          f'hotspots={len(hotspots)}')
+    if hotspots:
+        top = hotspots[0]
+        print(f'  top hotspot: {top.area_hectares} ha @ '
+              f'({top.center_lat:.4f}, {top.center_lon:.4f})')
+
+    return DetectTiledResponse(
+        change_mask    = encode_array(mask_mosaic),
+        change_prob    = encode_array(prob_mosaic),
+        changed_pct    = changed_pct,
+        mean_prob      = mean_prob,
+        change_heatmap = heatmap_png,
+        primary_index  = primary_index,
+        index_label    = cfg['label'],
+        year_a         = req.year_a,
+        year_b         = req.year_b,
+        tile_grid      = [n_rows, n_cols],
+        hotspot        = hotspots[0] if hotspots else None,
+        hotspots       = hotspots,
     )

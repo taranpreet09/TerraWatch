@@ -91,7 +91,7 @@ export default function AnalysisPanel({ result, yearA, yearB, region, jobId, cat
     } catch (err: any) {
       setMessages(prev => [
         ...prev,
-        { role: "assistant", content: `⚠ Error: ${err.message}. Check GEMINI_API_KEY in .env.local` },
+        { role: "assistant", content: `⚠ Error: ${err.message}. Check GROQ_API_KEY in .env.local` },
       ]);
     } finally {
       setLoading(false);

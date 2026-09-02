@@ -39,6 +39,26 @@ const JobSchema = new mongoose.Schema({
     changeProbPath:   String,
     predictedPath:    String,
     changeHeatmapUrl: String,
+
+    // Tiled-detection additions
+    tileGrid:         [Number],                              // [n_rows, n_cols]
+    aoiBbox:          [Number],                              // [lonMin, latMin, lonMax, latMax]
+    hotspot: {
+      area_hectares: Number,
+      area_pixels:   Number,
+      changed_pct:   Number,
+      center_lat:    Number,
+      center_lon:    Number,
+      bbox:          [Number],
+    },
+    hotspots: [{
+      area_hectares: Number,
+      area_pixels:   Number,
+      changed_pct:   Number,
+      center_lat:    Number,
+      center_lon:    Number,
+      bbox:          [Number],
+    }],
   },
 
   createdAt:   { type: Date, default: Date.now },

@@ -87,7 +87,7 @@ export default function StatsPanel({ result, yearA, yearB, category }: Props) {
 
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
 
-        {/* Changed area */}
+        {/* Changed area (global %) */}
         <div className="stat-card p-3">
           <div className="font-mono text-[10px] text-[var(--text-muted)] mb-1.5 uppercase tracking-wide">
             {cfg.areaLabel}
@@ -101,6 +101,11 @@ export default function StatsPanel({ result, yearA, yearB, category }: Props) {
             <div className="h-full rounded-full transition-all duration-700"
                  style={{ width: `${Math.min(100, result.changedPct)}%`, background: cfg.accentColor }} />
           </div>
+          {result.tileGrid && (
+            <div className="font-mono text-[9px] text-[var(--text-muted)] mt-1.5">
+              Grid {result.tileGrid[0]}×{result.tileGrid[1]} • 10 m native
+            </div>
+          )}
         </div>
 
         {/* Secondary index */}
@@ -136,6 +141,54 @@ export default function StatsPanel({ result, yearA, yearB, category }: Props) {
         </div>
 
       </div>
+
+      {/* Hotspot row — solves the "% of tile changed hides local severity" problem */}
+      {result.hotspot && result.hotspot.area_hectares > 0 && (
+        <div className="mt-3 border rounded p-3"
+             style={{ borderColor: `${cfg.accentColor}55`, background: `${cfg.accentColor}0a` }}>
+          <div className="flex items-start gap-4 flex-wrap">
+            <div>
+              <div className="font-mono text-[10px] text-[var(--text-muted)] uppercase tracking-wide mb-0.5">
+                Densest Cluster
+              </div>
+              <div className="font-display text-xl font-bold tabular-nums" style={{ color: cfg.accentColor }}>
+                {result.hotspot.area_hectares.toFixed(1)}
+                <span className="text-xs font-normal text-[var(--text-muted)] ml-1">ha</span>
+              </div>
+              <div className="font-mono text-[10px] text-[var(--text-muted)] mt-0.5">
+                {result.hotspot.area_pixels.toLocaleString()} px @ 10 m
+              </div>
+            </div>
+
+            <div>
+              <div className="font-mono text-[10px] text-[var(--text-muted)] uppercase tracking-wide mb-0.5">
+                Cluster Density
+              </div>
+              <div className="font-display text-xl font-bold tabular-nums text-[var(--text-primary)]">
+                {result.hotspot.changed_pct.toFixed(0)}
+                <span className="text-xs font-normal text-[var(--text-muted)] ml-0.5">%</span>
+              </div>
+              <div className="font-mono text-[10px] text-[var(--text-muted)] mt-0.5">
+                inside hotspot bbox
+              </div>
+            </div>
+
+            <div>
+              <div className="font-mono text-[10px] text-[var(--text-muted)] uppercase tracking-wide mb-0.5">
+                Location
+              </div>
+              <div className="font-mono text-[12px] tabular-nums text-[var(--text-primary)]">
+                {result.hotspot.center_lat.toFixed(4)}, {result.hotspot.center_lon.toFixed(4)}
+              </div>
+              <div className="font-mono text-[10px] text-[var(--text-muted)] mt-0.5">
+                {result.hotspots && result.hotspots.length > 1
+                  ? `+ ${result.hotspots.length - 1} more cluster${result.hotspots.length - 1 > 1 ? 's' : ''}`
+                  : 'single dominant cluster'}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

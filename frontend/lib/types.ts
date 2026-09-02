@@ -6,6 +6,15 @@ export interface ProgressEvent {
   results?: JobResult;
 }
 
+export interface Hotspot {
+  area_hectares: number;
+  area_pixels:   number;
+  changed_pct:   number;      // density inside the hotspot's bbox
+  center_lat:    number;
+  center_lon:    number;
+  bbox:          [number, number, number, number];   // [lonMin, latMin, lonMax, latMax]
+}
+
 export interface JobResult {
   changedPct:        number;
   trend:             "increasing" | "decreasing" | "stable";
@@ -16,6 +25,12 @@ export interface JobResult {
   changeProbPath?:   string;
   predictedPath?:    string;
   changeHeatmapUrl?: string;
+
+  // Tiled-detection additions
+  tileGrid?:         [number, number];               // [n_rows, n_cols]
+  aoiBbox?:          [number, number, number, number];
+  hotspot?:          Hotspot | null;
+  hotspots?:         Hotspot[];
 }
 
 export interface Job {
